@@ -1,3 +1,6 @@
+"""
+Temporal dynamics models for predicting latent space evolution.
+"""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -5,7 +8,13 @@ import torch.nn.functional as F
 
 class ModalityAttention(nn.Module):
     """Lightweight cross-attention between modalities."""
-    def __init__(self, hidden_dim, num_heads=2):
+    
+    def __init__(self, hidden_dim: int, num_heads: int = 2):
+        """
+        Args:
+            hidden_dim: Hidden dimension size
+            num_heads: Number of attention heads
+        """
         super().__init__()
         self.attention = nn.MultiheadAttention(
             embed_dim=hidden_dim,
@@ -14,7 +23,12 @@ class ModalityAttention(nn.Module):
             dropout=0.1
         )
     
-    def forward(self, query, key, value):
+    def forward(
+        self, 
+        query: torch.Tensor, 
+        key: torch.Tensor, 
+        value: torch.Tensor
+    ) -> torch.Tensor:
         """
         Args:
             query: (B, 1, hidden_dim)
@@ -42,12 +56,12 @@ class LatentDynamicsModel(nn.Module):
     
     def __init__(
         self,
-        latent_dim=256,
-        tabular_dim=10,
-        time_embed_dim=8,
-        hidden_dim=128,
-        dropout=0.3,
-        use_attention=True
+        latent_dim: int = 256,
+        tabular_dim: int = 10,
+        time_embed_dim: int = 8,
+        hidden_dim: int = 128,
+        dropout: float = 0.3,
+        use_attention: bool = True
     ):
         super().__init__()
         
@@ -93,7 +107,12 @@ class LatentDynamicsModel(nn.Module):
             nn.Linear(hidden_dim, latent_dim)
         )
     
-    def forward(self, z_t1, time_delta, tabular):
+    def forward(
+        self, 
+        z_t1: torch.Tensor, 
+        time_delta: torch.Tensor, 
+        tabular: torch.Tensor
+    ) -> torch.Tensor:
         """
         Args:
             z_t1: (B, latent_dim) current latent
@@ -135,8 +154,13 @@ class LatentDynamicsModel(nn.Module):
         
         return z_t2_pred
     
-    def save_checkpoint(self, path):
-        """Save model checkpoint."""
+    def save_checkpoint(self, path: str) -> None:
+        """
+        Save model checkpoint.
+        
+        Args:
+            path: Path to save checkpoint
+        """
         torch.save({
             'model_state_dict': self.state_dict(),
             'config': {
@@ -148,8 +172,17 @@ class LatentDynamicsModel(nn.Module):
         print(f"Checkpoint saved to {path}")
     
     @classmethod
-    def load_checkpoint(cls, path, device='cuda'):
-        """Load model from checkpoint."""
+    def load_checkpoint(cls, path: str, device: str = 'cuda') -> 'LatentDynamicsModel':
+        """
+        Load model from checkpoint.
+        
+        Args:
+            path: Path to checkpoint file
+            device: Device to load model on
+            
+        Returns:
+            Loaded model instance
+        """
         checkpoint = torch.load(path, map_location=device)
         config = checkpoint['config']
         

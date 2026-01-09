@@ -2,8 +2,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from einops import rearrange, repeat
-from einops.layers.torch import Rearrange
-
 
 class PatchEmbedding3D(nn.Module):
     """Convert 3D volume into patch embeddings"""
@@ -17,12 +15,6 @@ class PatchEmbedding3D(nn.Module):
         )
     
     def forward(self, x):
-        """
-        Args:
-            x: [B, C, D, H, W] - 3D volume
-        Returns:
-            [B, num_patches, embed_dim]
-        """
         x = self.proj(x)  # [B, embed_dim, D', H', W']
         x = rearrange(x, 'b e d h w -> b (d h w) e')
         return x
@@ -42,12 +34,6 @@ class MultiHeadAttention3D(nn.Module):
         self.proj_drop = nn.Dropout(proj_drop)
     
     def forward(self, x):
-        """
-        Args:
-            x: [B, N, D] where N = num_patches, D = embed_dim
-        Returns:
-            [B, N, D]
-        """
         B, N, D = x.shape
         
         # Project to Q, K, V
@@ -104,13 +90,7 @@ class TransformerBlock(nn.Module):
 
 
 class VisionTransformer3D(nn.Module):
-    """
-    3D Vision Transformer for medical image encoding
-    
-    Suitable for volumes like CT scans:
-    - Input: 3D volumes (D x H x W)
-    - Output: Normalized embeddings for contrastive learning
-    """
+    """3D Vision Transformer for medical image encoding"""
     def __init__(
         self,
         patch_size=16,
@@ -175,15 +155,7 @@ class VisionTransformer3D(nn.Module):
                     nn.init.constant_(m.bias, 0.0)
     
     def forward(self, x):
-        """
-        Args:
-            x: [B, C, D, H, W] - 3D volume (e.g., [8, 1, 128, 128, 128])
-        Returns:
-            [B, output_dim] - Normalized embedding
-        """
         B = x.shape[0]
-        
-        # Patch embedding
         x = self.patch_embed(x)  # [B, num_patches, embed_dim]
         
         # Prepend class token
@@ -202,13 +174,193 @@ class VisionTransformer3D(nn.Module):
         x = x[:, 0]  # [B, embed_dim]
         x = self.norm(x)
         
-        # Project to output dimension
-        x = self.head(x)  # [B, output_dim]
-        
-        # Normalize for contrastive learning
+        x = self.head(x)
         x = F.normalize(x, dim=-1)
-        
         return x
+
+    @staticmethod
+    def contrastive_loss(image_embeddings: torch.Tensor, text_embeddings: torch.Tensor, temperature: float = 0.07):
+        """Compute symmetric InfoNCE loss (CLIP-style contrastive loss)."""
+        batch_size = image_embeddings.shape[0]
+        device = image_embeddings.device
+        
+        # Compute similarity matrices
+        # logits_per_image[i, j] = similarity between image i and text j
+        logits_per_image = image_embeddings @ text_embeddings.T / temperature
+        logits_per_text = text_embeddings @ image_embeddings.T / temperature
+        
+        # Labels are diagonal (each image matches its paired text)
+        labels = torch.arange(batch_size, device=device)
+        
+        # Symmetric loss: average of image->text and text->image losses
+        loss_img2txt = F.cross_entropy(logits_per_image, labels)
+        loss_txt2img = F.cross_entropy(logits_per_text, labels)
+        
+        loss = (loss_img2txt + loss_txt2img) / 2
+        return loss
+
+
+class ViTClassifier(nn.Module):
+    """Vision Transformer with classification head that outputs both embedding and logit."""
+    
+    def __init__(
+        self,
+        patch_size=16,
+        in_channels=1,
+        embed_dim=768,
+        num_layers=12,
+        num_heads=12,
+        mlp_ratio=4.0,
+        embedding_dim=512,
+        dropout=0.1,
+        attn_drop=0.0,
+        classifier_dropout=0.2,
+    ):
+        super().__init__()
+        
+        # Vision Transformer backbone
+        self.vit = VisionTransformer3D(
+            patch_size=patch_size,
+            in_channels=in_channels,
+            embed_dim=embed_dim,
+            num_layers=num_layers,
+            num_heads=num_heads,
+            mlp_ratio=mlp_ratio,
+            output_dim=embedding_dim,
+            dropout=dropout,
+            attn_drop=attn_drop,
+        )
+        
+        # Classification head
+        self.classifier = nn.Sequential(
+            nn.Dropout(classifier_dropout),
+            nn.Linear(embedding_dim, 64),
+            nn.ReLU(),
+            nn.Dropout(classifier_dropout),
+            nn.Linear(64, 1)
+        )
+    
+    def forward(self, x):
+        embedding = self.vit(x)  # Already normalized
+        logit = self.classifier(embedding)
+        return embedding, logit
+    
+    def get_embedding(self, x):
+        return self.vit(x)
+    
+    @staticmethod
+    def loss(
+        embeddings: torch.Tensor,
+        text_embeddings: torch.Tensor,
+        logits: torch.Tensor,
+        labels: torch.Tensor,
+        temperature: float = 0.07,
+        contrastive_weight: float = 1.0,
+        classification_weight: float = 1.0,
+        class_weight = None
+    ):
+        """
+        Compute combined contrastive and classification loss.
+        
+        Args:
+            embeddings: Image embeddings from ViT, shape (B, D)
+            text_embeddings: Text embeddings, shape (B, D)
+            logits: Classification logits, shape (B, 1)
+            labels: Ground truth labels, shape (B,)
+            temperature: Temperature for contrastive loss
+            contrastive_weight: Weight for contrastive loss component
+            classification_weight: Weight for classification loss component
+            class_weight: Optional class weight for imbalanced datasets
+            
+        Returns:
+            Combined loss value
+        """
+        # Contrastive loss (symmetric InfoNCE)
+        contrastive_loss = VisionTransformer3D.contrastive_loss(
+            embeddings, text_embeddings, temperature
+        )
+        
+        # Classification loss (binary cross-entropy)
+        labels = labels.to(logits.device).float()
+        if class_weight is not None:
+            pos_weight = torch.tensor(class_weight, device=logits.device)
+            clf_loss = F.binary_cross_entropy_with_logits(
+                logits.squeeze(-1), labels, pos_weight=pos_weight
+            )
+        else:
+            clf_loss = F.binary_cross_entropy_with_logits(logits.squeeze(-1), labels)
+        
+        # Combined loss
+        total_loss = contrastive_weight * contrastive_loss + classification_weight * clf_loss
+        
+        return total_loss
+    
+    @staticmethod
+    def train_batch(
+        model, 
+        x, 
+        text_embeddings, 
+        labels, 
+        optimizer, 
+        device, 
+        temperature=0.07,
+        contrastive_weight=1.0,
+        classification_weight=1.0,
+        class_weight=None
+    ):
+        """Run a single training batch for ViTClassifier."""
+        x = x.to(device)
+        text_embeddings = text_embeddings.to(device)
+        labels = labels.to(device)
+        
+        optimizer.zero_grad()
+        embedding, logit = model(x)
+        loss = ViTClassifier.loss(
+            embedding, 
+            text_embeddings, 
+            logit, 
+            labels,
+            temperature=temperature,
+            contrastive_weight=contrastive_weight,
+            classification_weight=classification_weight,
+            class_weight=class_weight
+        )
+        loss.backward()
+        optimizer.step()
+        
+        return float(loss.detach())
+    
+    @staticmethod
+    @torch.no_grad()
+    def validate_batch(
+        model, 
+        x, 
+        text_embeddings, 
+        labels, 
+        device,
+        temperature=0.07,
+        contrastive_weight=1.0,
+        classification_weight=1.0,
+        class_weight=None
+    ):
+        """Run a single validation batch for ViTClassifier."""
+        x = x.to(device)
+        text_embeddings = text_embeddings.to(device)
+        labels = labels.to(device)
+        
+        embedding, logit = model(x)
+        loss = ViTClassifier.loss(
+            embedding,
+            text_embeddings,
+            logit,
+            labels,
+            temperature=temperature,
+            contrastive_weight=contrastive_weight,
+            classification_weight=classification_weight,
+            class_weight=class_weight
+        )
+        
+        return float(loss.detach()), logit.detach().cpu(), labels.detach().cpu()
 
 
 # ============================================================================
@@ -244,11 +396,12 @@ def example_usage():
     print(f"Output shape: {embeddings.shape}")
     print(f"Embedding norm: {embeddings.norm(dim=-1)}")  # Should be ~1.0
     
+    # Example: Compute contrastive loss with text embeddings
+    # text_embeddings = text_encoder(texts)  # [8, 512], normalized
+    # loss = VisionTransformer3D.contrastive_loss(embeddings, text_embeddings, temperature=0.07)
+    # print(f"Contrastive loss: {loss.item():.4f}")
+    
     return vit
-
-class ViTClassifier(nn.Module):
-
-    def __init__(self, ):
 
 # ============================================================================
 # CONFIGURATION PRESETS

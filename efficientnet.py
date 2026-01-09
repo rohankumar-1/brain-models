@@ -445,14 +445,34 @@ class EfficientClassifier(EfficientNetVAE):
         # total_loss = vae_loss + self.clf_weight * clf_loss
         total_loss = self.clf_weight * clf_loss
         return total_loss, recon_loss, kl_loss, clf_loss
+
+    @staticmethod
+    def train_batch(model, x, tab, labels, optimizer, device, beta=1.0):
+        x = x.to(device)
+        tab = tab.to(device)
+        labels = labels.to(device)
         
-    @classmethod
-    def from_checkpoint(cls, ckpt_path, latent_dim=128, tab_dim=14, beta=1.0, clf_weight=0.1, device="cuda:5"):
-        ckpt = torch.load(ckpt_path, map_location=device)
-        model = cls(latent_dim=latent_dim, tab_dim=tab_dim, clf_weight=clf_weight)
-        model.load_state_dict(ckpt)
-        model.to(device)
-        return model
+        optimizer.zero_grad()
+        recon_x, mu, logvar, z, logit = model(x, tab)
+        loss, _, _, _ = model.loss(x, recon_x, mu, logvar, logit, labels, beta)
+        loss.backward()
+        optimizer.step()
+        
+        return float(loss.detach())
+
+    @staticmethod
+    @torch.no_grad()
+    def validate_batch(model, x, tab, labels, device, beta=1.0):
+        """Run a single validation batch for EfficientClassifier."""
+        x = x.to(device)
+        tab = tab.to(device)
+        labels = labels.to(device)
+        
+        recon_x, mu, logvar, z, logit = model(x, tab)
+        loss, _, _, _ = model.loss(x, recon_x, mu, logvar, logit, labels, beta)
+        
+        return float(loss.detach()), logit.detach().cpu(), labels.detach().cpu()
+        
 
 import torch
 import torch.nn as nn
@@ -606,14 +626,33 @@ class EfficientNet(nn.Module):
         """Get binary predictions from logits"""
         return (torch.sigmoid(logits) > threshold).float()
 
-    @classmethod
-    def from_checkpoint(cls, ckpt_path, latent_dim=512, tab_dim=14, device="cuda:5"):
-        ckpt = torch.load(ckpt_path, map_location=device)
-        model = cls(latent_dim=latent_dim, tab_dim=tab_dim)
-        model.load_state_dict(ckpt)
-        model.to(device)
-        model.eval()
-        return model
+    @staticmethod
+    def train_batch(model, x, tab, labels, optimizer, device, class_weight=None):
+        x = x.to(device)
+        tab = tab.to(device)
+        labels = labels.to(device)
+        
+        optimizer.zero_grad()
+        logits = model(x, tab)
+        loss = model.loss(logits, labels, class_weight=class_weight)
+        loss.backward()
+        optimizer.step()
+        
+        return float(loss.detach())
+
+    @staticmethod
+    @torch.no_grad()
+    def validate_batch(model, x, tab, labels, device, class_weight=None):
+        """Run a single validation batch for EfficientNet."""
+        x = x.to(device)
+        tab = tab.to(device)
+        labels = labels.to(device)
+        
+        logits = model(x, tab)
+        loss = model.loss(logits, labels, class_weight=class_weight)
+        
+        return float(loss.detach()), logits.detach().cpu(), labels.detach().cpu()
+
 
 
 

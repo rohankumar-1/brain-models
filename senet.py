@@ -230,13 +230,6 @@ class VAE(nn.Module):
         
         return total_loss, recon_loss, kl_loss
 
-    @classmethod
-    def from_checkpoint(cls, ckpt_path, latent_dim=128, beta=1.0, clf_weight=0.1, groups=8, device="cuda:5"):
-        ckpt = torch.load(ckpt_path, map_location=device)
-        model = cls(latent_dim=latent_dim, beta=beta, num_groups=groups)
-        model.load_state_dict(ckpt)
-        model.to(device)
-        return model
 
 
 class VAEWithClassifier(VAE):
@@ -262,6 +255,30 @@ class VAEWithClassifier(VAE):
         total_loss = vae_loss + self.clf_weight * clf_loss
         return total_loss, recon_loss, kl_loss, clf_loss
 
+    @staticmethod
+    def train_batch(model, x, labels, optimizer, device, kl_weight=None):
+        x = x.to(device)
+        labels = labels.to(device)
+        
+        optimizer.zero_grad()
+        recon_x, mu, logvar, z, logit = model(x)
+        loss, _, _, _ = model.loss(x, recon_x, mu, logvar, logit, labels, kl_weight=kl_weight)
+        loss.backward()
+        optimizer.step()
+        
+        return float(loss.detach())
+
+    @staticmethod
+    @torch.no_grad()
+    def validate_batch(model, x, labels, device, kl_weight=None):
+        """Run a single validation batch for VAEWithClassifier (SE-Net)."""
+        x = x.to(device)
+        labels = labels.to(device)
+        
+        recon_x, mu, logvar, z, logit = model(x)
+        loss, _, _, _ = model.loss(x, recon_x, mu, logvar, logit, labels, kl_weight=kl_weight)
+        
+        return float(loss.detach()), logit.detach().cpu(), labels.detach().cpu()
         
     def ms_ssim_l1_loss(self, x, recon_x, mu, logvar, hematoma_logit, hematoma_label, alpha=0.85):
         vae_loss, recon_loss, kl_loss = super().ms_ssim_l1_loss(x, recon_x, mu, logvar, alpha)
@@ -271,12 +288,3 @@ class VAEWithClassifier(VAE):
         return total_loss, recon_loss, kl_loss, clf_loss
 
     
-    @classmethod
-    def from_checkpoint(cls, ckpt_path, latent_dim=128, beta=1.0, clf_weight=0.1, groups=8, device="cuda:5"):
-        ckpt = torch.load(ckpt_path, map_location=device)
-        model = cls(latent_dim=latent_dim, beta=beta, clf_weight=clf_weight, num_groups=groups)
-        model.load_state_dict(ckpt)
-        model.to(device)
-        return model
-        
-        
