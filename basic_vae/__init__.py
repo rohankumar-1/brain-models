@@ -1,0 +1,1 @@
+from .simplevae import VAEWithClassifier as SimpleVAEClassifier
