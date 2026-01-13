@@ -711,8 +711,7 @@ class EfficientNet(nn.Module):
         
         return float(loss.detach()), logits.detach().cpu(), labels.detach().cpu()
 
-
-
+    
 
 # Example usage
 if __name__ == "__main__":
