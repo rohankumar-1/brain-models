@@ -3,24 +3,25 @@ import torch.nn as nn
 import torch.nn.functional as F
 from einops import rearrange, repeat
 
-class PatchEmbedding3D(nn.Module):
-    """Convert 3D volume into patch embeddings"""
+class PatchEmbedding2D(nn.Module):
+    """Convert 2D image into patch embeddings (treats slices as channels)"""
     def __init__(self, patch_size=16, in_channels=1, embed_dim=768):
         super().__init__()
         self.patch_size = patch_size
-        self.proj = nn.Conv3d(
+        self.proj = nn.Conv2d(
             in_channels, embed_dim, 
             kernel_size=patch_size, 
             stride=patch_size
         )
     
     def forward(self, x):
-        x = self.proj(x)  # [B, embed_dim, D', H', W']
-        x = rearrange(x, 'b e d h w -> b (d h w) e')
+        # x: [B, C, H, W] where C is the number of slices (channels)
+        x = self.proj(x)  # [B, embed_dim, H', W']
+        x = rearrange(x, 'b e h w -> b (h w) e')
         return x
 
 
-class MultiHeadAttention3D(nn.Module):
+class MultiHeadAttention(nn.Module):
     """Multi-head self-attention"""
     def __init__(self, dim, num_heads=12, attn_drop=0.0, proj_drop=0.0):
         super().__init__()
@@ -77,7 +78,7 @@ class TransformerBlock(nn.Module):
     def __init__(self, dim, num_heads, mlp_ratio=4.0, dropout=0.0, attn_drop=0.0):
         super().__init__()
         self.norm1 = nn.LayerNorm(dim)
-        self.attn = MultiHeadAttention3D(dim, num_heads=num_heads, attn_drop=attn_drop, proj_drop=dropout)
+        self.attn = MultiHeadAttention(dim, num_heads=num_heads, attn_drop=attn_drop, proj_drop=dropout)
         
         self.norm2 = nn.LayerNorm(dim)
         mlp_hidden = int(dim * mlp_ratio)
@@ -89,8 +90,8 @@ class TransformerBlock(nn.Module):
         return x
 
 
-class VisionTransformer3D(nn.Module):
-    """3D Vision Transformer for medical image encoding"""
+class VisionTransformer2D(nn.Module):
+    """2D Vision Transformer for medical image encoding (treats slices as channels)"""
     def __init__(
         self,
         patch_size=16,
@@ -102,20 +103,23 @@ class VisionTransformer3D(nn.Module):
         output_dim=512,
         dropout=0.1,
         attn_drop=0.0,
+        max_num_patches=1024,  # Maximum number of patches to support
     ):
         super().__init__()
         self.patch_size = patch_size
         self.embed_dim = embed_dim
+        self.max_num_patches = max_num_patches
         
-        # Patch embedding
-        self.patch_embed = PatchEmbedding3D(patch_size, in_channels, embed_dim)
+        # Patch embedding (2D - treats slices as channels)
+        self.patch_embed = PatchEmbedding2D(patch_size, in_channels, embed_dim)
         
         # Class token for aggregation
         self.cls_token = nn.Parameter(torch.zeros(1, 1, embed_dim))
         
         # Positional embeddings (learnable)
-        # For a 128x128x128 volume with 16x16x16 patches: 8x8x8 = 512 patches + 1 cls token
-        self.pos_embed = nn.Parameter(torch.zeros(1, 513, embed_dim))
+        # Use max_num_patches + 1 to support variable input sizes
+        # Will interpolate/truncate as needed for different input sizes
+        self.pos_embed = nn.Parameter(torch.zeros(1, max_num_patches + 1, embed_dim))
         self.pos_drop = nn.Dropout(dropout)
         
         # Transformer blocks
@@ -158,12 +162,29 @@ class VisionTransformer3D(nn.Module):
         B = x.shape[0]
         x = self.patch_embed(x)  # [B, num_patches, embed_dim]
         
+        num_patches = x.shape[1]
+        
         # Prepend class token
         cls_tokens = repeat(self.cls_token, '1 1 d -> b 1 d', b=B)
         x = torch.cat((cls_tokens, x), dim=1)  # [B, num_patches+1, embed_dim]
         
+        # Handle positional embeddings for variable input sizes
+        # Interpolate or truncate positional embeddings to match actual number of patches
+        if num_patches + 1 <= self.pos_embed.shape[1]:
+            # Use subset of positional embeddings
+            pos_embed = self.pos_embed[:, :num_patches + 1, :]
+        else:
+            # Interpolate positional embeddings if input is larger than max
+            # This should rarely happen, but handle it gracefully
+            pos_embed = F.interpolate(
+                self.pos_embed.transpose(1, 2),  # [1, embed_dim, max_patches+1]
+                size=num_patches + 1,
+                mode='linear',
+                align_corners=False
+            ).transpose(1, 2)  # [1, num_patches+1, embed_dim]
+        
         # Add positional embeddings
-        x = x + self.pos_embed
+        x = x + pos_embed
         x = self.pos_drop(x)
         
         # Transformer blocks
@@ -218,8 +239,8 @@ class ViTClassifier(nn.Module):
     ):
         super().__init__()
         
-        # Vision Transformer backbone
-        self.vit = VisionTransformer3D(
+        # Vision Transformer backbone (2D - treats slices as channels)
+        self.vit = VisionTransformer2D(
             patch_size=patch_size,
             in_channels=in_channels,
             embed_dim=embed_dim,
@@ -229,6 +250,7 @@ class ViTClassifier(nn.Module):
             output_dim=embedding_dim,
             dropout=dropout,
             attn_drop=attn_drop,
+            max_num_patches=1024,  # Support up to 1024 patches
         )
         
         # Classification head
@@ -259,24 +281,8 @@ class ViTClassifier(nn.Module):
         classification_weight: float = 1.0,
         class_weight = None
     ):
-        """
-        Compute combined contrastive and classification loss.
-        
-        Args:
-            embeddings: Image embeddings from ViT, shape (B, D)
-            text_embeddings: Text embeddings, shape (B, D)
-            logits: Classification logits, shape (B, 1)
-            labels: Ground truth labels, shape (B,)
-            temperature: Temperature for contrastive loss
-            contrastive_weight: Weight for contrastive loss component
-            classification_weight: Weight for classification loss component
-            class_weight: Optional class weight for imbalanced datasets
-            
-        Returns:
-            Combined loss value
-        """
         # Contrastive loss (symmetric InfoNCE)
-        contrastive_loss = VisionTransformer3D.contrastive_loss(
+        contrastive_loss = VisionTransformer2D.contrastive_loss(
             embeddings, text_embeddings, temperature
         )
         
@@ -368,12 +374,13 @@ class ViTClassifier(nn.Module):
 # ============================================================================
 
 def example_usage():
-    """Example of how to use the ViT for contrastive learning"""
+    """Example of how to use the 2D ViT for contrastive learning"""
     
     # Initialize model
-    vit = VisionTransformer3D(
+    # Treats 15 slices as channels: input shape (B, 15, 256, 256)
+    vit = VisionTransformer2D(
         patch_size=16,
-        in_channels=1,
+        in_channels=15,  # 15 slices as channels
         embed_dim=768,
         num_layers=12,
         num_heads=12,
@@ -386,8 +393,8 @@ def example_usage():
     total_params = sum(p.numel() for p in vit.parameters())
     print(f"Total parameters: {total_params:,}")  # ~86M for this config
     
-    # Example input: batch of 8 CT scans, 1 channel, 128x128x128
-    x = torch.randn(8, 1, 128, 128, 128)
+    # Example input: batch of 8 CT scans, 15 channels (slices), 256x256
+    x = torch.randn(8, 15, 256, 256)
     
     # Forward pass
     embeddings = vit(x)  # [8, 512], normalized
@@ -398,7 +405,7 @@ def example_usage():
     
     # Example: Compute contrastive loss with text embeddings
     # text_embeddings = text_encoder(texts)  # [8, 512], normalized
-    # loss = VisionTransformer3D.contrastive_loss(embeddings, text_embeddings, temperature=0.07)
+    # loss = VisionTransformer2D.contrastive_loss(embeddings, text_embeddings, temperature=0.07)
     # print(f"Contrastive loss: {loss.item():.4f}")
     
     return vit
@@ -409,7 +416,7 @@ def example_usage():
 
 def vit_tiny():
     """~22M parameters"""
-    return VisionTransformer3D(
+    return VisionTransformer2D(
         patch_size=16,
         embed_dim=192,
         num_layers=12,
@@ -419,7 +426,7 @@ def vit_tiny():
 
 def vit_small():
     """~48M parameters"""
-    return VisionTransformer3D(
+    return VisionTransformer2D(
         patch_size=16,
         embed_dim=384,
         num_layers=12,
@@ -429,7 +436,7 @@ def vit_small():
 
 def vit_base():
     """~86M parameters - recommended for your use case"""
-    return VisionTransformer3D(
+    return VisionTransformer2D(
         patch_size=16,
         embed_dim=768,
         num_layers=12,
@@ -439,10 +446,13 @@ def vit_base():
 
 def vit_large():
     """~304M parameters - only if you need it"""
-    return VisionTransformer3D(
+    return VisionTransformer2D(
         patch_size=16,
         embed_dim=1024,
         num_layers=24,
         num_heads=16,
         output_dim=512,
     )
+
+# Alias for backward compatibility
+VisionTransformer3D = VisionTransformer2D

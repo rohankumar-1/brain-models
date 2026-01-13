@@ -256,60 +256,92 @@ class EfficientNetEncoder(nn.Module):
 
 
 class EfficientNetDecoder(nn.Module):
-    """EfficientNet-based Decoder for VAE"""
+    """Fixed EfficientNet-based Decoder for VAE with proper upsampling"""
     def __init__(self, latent_dim=512, out_channels=15, use_slice_attn=True):
         super().__init__()
         
         # Projection from latent space
         self.fc = nn.Linear(latent_dim, 320 * 8 * 8)
         
-        # Stage 1: 8x8
+        # Stage 1: 8x8 (no upsampling)
         self.stage1 = MBConvBlock(320, 192, expansion=6, stride=1, use_slice_attn=True, num_slices=192)
+        
+        # Upsample to 16x16
+        self.upsample1 = nn.Sequential(
+            nn.ConvTranspose2d(192, 192, kernel_size=4, stride=2, padding=1, bias=False),
+            nn.InstanceNorm2d(192, affine=True),
+            nn.SiLU()
+        )
         
         # Stage 2: 16x16
         self.stage2 = nn.Sequential(
             MBConvBlock(192, 112, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=112),
             MBConvBlock(112, 112, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=112),
-            MBConvBlock(112, 112, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=112),
-            MBConvBlock(112, 112, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=112)
         )
         
-        # Stage 3: 16x16
+        # Upsample to 32x32
+        self.upsample2 = nn.Sequential(
+            nn.ConvTranspose2d(112, 112, kernel_size=4, stride=2, padding=1, bias=False),
+            nn.InstanceNorm2d(112, affine=True),
+            nn.SiLU()
+        )
+        
+        # Stage 3: 32x32
         self.stage3 = nn.Sequential(
             MBConvBlock(112, 80, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=80),
             MBConvBlock(80, 80, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=80),
-            MBConvBlock(80, 80, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=80)
         )
         
-        # Stage 4: 32x32
+        # Upsample to 64x64
+        self.upsample3 = nn.Sequential(
+            nn.ConvTranspose2d(80, 80, kernel_size=4, stride=2, padding=1, bias=False),
+            nn.InstanceNorm2d(80, affine=True),
+            nn.SiLU()
+        )
+        
+        # Stage 4: 64x64
         self.stage4 = nn.Sequential(
             MBConvBlock(80, 40, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=40),
             MBConvBlock(40, 40, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=40),
-            MBConvBlock(40, 40, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=40)
         )
         
-        # Stage 5: 64x64
+        # Upsample to 128x128
+        self.upsample4 = nn.Sequential(
+            nn.ConvTranspose2d(40, 40, kernel_size=4, stride=2, padding=1, bias=False),
+            nn.InstanceNorm2d(40, affine=True),
+            nn.SiLU()
+        )
+        
+        # Stage 5: 128x128
         self.stage5 = nn.Sequential(
             MBConvBlock(40, 24, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=24),
-            MBConvBlock(24, 24, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=24)
+            MBConvBlock(24, 24, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=24),
         )
         
-        # Stage 6: 128x128
+        # Upsample to 256x256
+        self.upsample5 = nn.Sequential(
+            nn.ConvTranspose2d(24, 24, kernel_size=4, stride=2, padding=1, bias=False),
+            nn.InstanceNorm2d(24, affine=True),
+            nn.SiLU()
+        )
+        
+        # Stage 6: 256x256
         self.stage6 = nn.Sequential(
             MBConvBlock(24, 16, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=16),
-            MBConvBlock(16, 16, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=16)
+            MBConvBlock(16, 16, expansion=6, stride=1, use_slice_attn=use_slice_attn, num_slices=16),
         )
         
-        # Output head: 256x256
+        # Output head
         self.output_head = nn.Sequential(
             nn.Conv2d(16, out_channels, 3, padding=1),
         )
         
-        # Initialize weights
         self.apply(self._init_weights)
     
     def _init_weights(self, m):
         if isinstance(m, nn.Conv2d):
+            nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
+        elif isinstance(m, nn.ConvTranspose2d):
             nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
         elif isinstance(m, nn.Linear):
             nn.init.xavier_normal_(m.weight)
@@ -321,30 +353,30 @@ class EfficientNetDecoder(nn.Module):
         x = self.fc(z)
         x = x.view(x.size(0), 320, 8, 8)
         
-        # Stage 1: 8x8
+        # 8x8
         x = self.stage1(x)
         
-        # Stage 2: 16x16
-        x = F.interpolate(x, scale_factor=2, mode='bilinear', align_corners=False)
+        # 8x8 -> 16x16
+        x = self.upsample1(x)
         x = self.stage2(x)
         
-        # Stage 3: 16x16
+        # 16x16 -> 32x32
+        x = self.upsample2(x)
         x = self.stage3(x)
         
-        # Stage 4: 32x32
-        x = F.interpolate(x, scale_factor=2, mode='bilinear', align_corners=False)
+        # 32x32 -> 64x64
+        x = self.upsample3(x)
         x = self.stage4(x)
         
-        # Stage 5: 64x64
-        x = F.interpolate(x, scale_factor=2, mode='bilinear', align_corners=False)
+        # 64x64 -> 128x128
+        x = self.upsample4(x)
         x = self.stage5(x)
         
-        # Stage 6: 128x128
-        x = F.interpolate(x, scale_factor=2, mode='bilinear', align_corners=False)
+        # 128x128 -> 256x256
+        x = self.upsample5(x)
         x = self.stage6(x)
         
-        # Output: 256x256
-        x = F.interpolate(x, scale_factor=2, mode='bilinear', align_corners=False)
+        # Output
         x = self.output_head(x)
         
         return x
@@ -412,38 +444,65 @@ class EfficientNetVAE(nn.Module):
         total_loss = recon_loss + beta * kl_loss
         return total_loss, recon_loss, kl_loss
 
-class EfficientClassifier(EfficientNetVAE):
-
-    def __init__(self, in_channels=15, latent_dim=256, tab_dim=12, clf_weight=0.1):
-        super().__init__(in_channels, latent_dim)
-        # self.classifier_head = nn.Sequential(
-        #     nn.Linear(latent_dim, 64),
-        #     nn.ReLU(),
-        #     nn.Dropout(0.2),
-        #     nn.Linear(64, 1)
-        # )
-
+class EfficientClassifier(nn.Module):
+    """Fixed EfficientClassifier with proper loss function"""
+    
+    def __init__(self, in_channels=15, latent_dim=256, tab_dim=12, vae_weight=1.0, clf_weight=0.1):
+        super().__init__()
+        self.encoder = EfficientNetEncoder(in_channels, latent_dim)
+        self.decoder = EfficientNetDecoder(latent_dim, in_channels)
+        
         self.l1 = nn.Linear(latent_dim, 64)
         self.dropout = nn.Dropout(0.2)
         self.l2 = nn.Linear(64 + tab_dim, 64)
         self.l3 = nn.Linear(64, 1)
+        
+        self.vae_weight = vae_weight
         self.clf_weight = clf_weight
 
+    def reparameterize(self, mu, logvar):
+        std = torch.exp(0.5 * logvar)
+        eps = torch.randn_like(std)
+        return mu + eps * std
+
     def forward(self, x, tab):
-        recon_x, mu, logvar, z = super().forward(x)
+        # Encode
+        mu, logvar = self.encoder(x)
+        z = self.reparameterize(mu, logvar)
+        
+        # Decode
+        recon_x = self.decoder(z)
+        
+        # Classify
         t = F.relu(self.l1(z))
         t = self.dropout(t)
         t = self.l2(torch.cat((t, tab), dim=1))
         hematoma_logit = self.l3(F.relu(t))
-        # hematoma_logit = self.classifier_head(z)
+        
         return recon_x, mu, logvar, z, hematoma_logit
     
-    def loss(self, x, recon_x, mu, logvar, hematoma_logit, hematoma_label, beta):
-        vae_loss, recon_loss, kl_loss = super().loss(x, recon_x, mu, logvar, beta)
+    def loss(self, x, recon_x, mu, logvar, hematoma_logit, hematoma_label, beta=1.0):
+        """Compute total loss: VAE + classification"""
+        batch_size = x.size(0)
+        
+        # Reconstruction loss (L1 for medical images is better than L2)
+        recon_loss = F.l1_loss(recon_x, x, reduction='mean')
+        
+        # KL divergence with free bits
+        kl_per_dim = -0.5 * (1 + logvar - mu.pow(2) - logvar.exp())
+        kl_per_dim = torch.maximum(kl_per_dim, torch.tensor(0.05).to(kl_per_dim.device))
+        kl_loss = kl_per_dim.sum(dim=1).mean()
+        
+        # VAE loss
+        vae_loss = recon_loss + beta * kl_loss
+        
+        # Classification loss
         hematoma_label = hematoma_label.to(hematoma_logit.device).float()
         clf_loss = F.binary_cross_entropy_with_logits(hematoma_logit.squeeze(-1), hematoma_label)
-        # total_loss = vae_loss + self.clf_weight * clf_loss
-        total_loss = self.clf_weight * clf_loss
+        
+        # Total loss: include both VAE and classification
+        total_loss = self.vae_weight * vae_loss + self.clf_weight * clf_loss
+        
         return total_loss, recon_loss, kl_loss, clf_loss
 
     @staticmethod
@@ -463,15 +522,14 @@ class EfficientClassifier(EfficientNetVAE):
     @staticmethod
     @torch.no_grad()
     def validate_batch(model, x, tab, labels, device, beta=1.0):
-        """Run a single validation batch for EfficientClassifier."""
         x = x.to(device)
         tab = tab.to(device)
         labels = labels.to(device)
         
         recon_x, mu, logvar, z, logit = model(x, tab)
-        loss, _, _, _ = model.loss(x, recon_x, mu, logvar, logit, labels, beta)
+        loss, recon_loss, kl_loss, clf_loss = model.loss(x, recon_x, mu, logvar, logit, labels, beta)
         
-        return float(loss.detach()), logit.detach().cpu(), labels.detach().cpu()
+        return float(loss.detach()), recon_loss.detach().cpu(), kl_loss.detach().cpu(), clf_loss.detach().cpu(), logit.detach().cpu(), labels.detach().cpu()
         
 
 import torch

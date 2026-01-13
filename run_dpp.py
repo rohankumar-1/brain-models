@@ -76,9 +76,9 @@ class Trainer:
 
     def _run_batch(self, x, text_emb, y):
         """Run a single training batch using ViTClassifier train_batch."""
-        # Add channel dimension if needed: (B, D, H, W) -> (B, 1, D, H, W)
-        if x.dim() == 4:
-            x = x.unsqueeze(1)
+        # Input is (B, D, H, W) where D=15 slices
+        # For 2D ViT, we treat slices as channels: (B, D, H, W) -> (B, D, H, W) is already correct
+        # No need to add channel dimension - slices are already channels
         
         # Get the underlying model if wrapped in DDP
         model = self.model.module if hasattr(self.model, 'module') else self.model
@@ -115,9 +115,8 @@ class Trainer:
         for batch in self.val_loader:
             x, text_emb, y = batch
             
-            # Add channel dimension if needed: (B, D, H, W) -> (B, 1, D, H, W)
-            if x.dim() == 4:
-                x = x.unsqueeze(1)
+            # Input is (B, D, H, W) where D=15 slices
+            # For 2D ViT, slices are treated as channels - no reshaping needed
             
             loss, logits, labels_batch = model.validate_batch(
                 self.model,
@@ -248,15 +247,15 @@ def main():
         pin_memory=True,
     )
 
-    # Initialize ViTClassifier model
-    # Note: Input volumes from dataset are (D, H, W), model expects (C, D, H, W)
-    # We'll handle channel dimension in the model or dataset if needed
+    # Initialize ViTClassifier model (2D - treats slices as channels)
+    # Input volumes from dataset are (D, H, W) = (15, 256, 256)
+    # Model expects (C, H, W) where C=15 slices are treated as channels
     model = ViTClassifier(
         patch_size=16,
-        in_channels=1,  # Single channel for grayscale CT scans
+        in_channels=15,  # 15 slices treated as channels
         embed_dim=768,
         num_layers=12,
-        num_heads=3,
+        num_heads=12,
         embedding_dim=embedding_dim,  # Match impression embedding dimension
         dropout=0.1,
         classifier_dropout=0.2,
