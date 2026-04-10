@@ -15,6 +15,42 @@ from sklearn.metrics import roc_auc_score
 
 T = TypeVar('T', bound=nn.Module)
 
+FEATS = [
+    "Sex",
+    "Age",
+    "INR_recent",
+    "INR_weighted",
+    "PT_recent",
+    "PT_weighted",
+    "aPTT_recent",
+    "aPTT_weighted",
+    "plat_recent",
+    "plat_weighted",
+    "antiXa_recent",
+    "antiXa_weighted",
+    "hemostasis_crystalloid",
+    "vasopressor",
+    "vasodilator",
+    "statin",
+    "beta_blocker",
+    "sedative",
+    "anticoag_any",
+    "opioid",
+    "loop_diuretic",
+    "corticosteroid",
+    "neuromuscular_blocker",
+    "anti_seizure",
+    "ace_inhibitor",
+    "calcium_channel_blocker",
+    "antiplatelet_cox",
+    "antipyretic",
+    "antiplatelet_any",
+    "antifibrinolytic",
+    "anticoag_reversal",
+    "anticoag_heparin",
+    "carbonic_anhydrase_inhibitor",
+]
+
 
 class VolumeAugmenter:
     """Handles data augmentation for 3D medical volumes."""
@@ -154,7 +190,7 @@ class Scan3DDataset(Dataset):
     def __len__(self):
         return len(self.patient_ids)
     
-    def __getitem__(self, idx: int):
+    def __getitem__(self, idx: int): # type: ignore
         patient_id = self.patient_ids[idx]
         label = self.labels[idx]
         tabular = self.tabular[idx]
@@ -174,7 +210,7 @@ class Scan3DDataset(Dataset):
         # Step 3: Z-score normalize for training stability
         volume = (volume - volume.mean()) / (volume.std() + 1e-8)
         
-        return torch.from_numpy(volume).float(), tabular, label
+        return {'img': torch.from_numpy(volume).float(), 'tab': tabular}, label
 
 
 def show_side_by_side(x, recon, diff_thresh: float = 0.2):
